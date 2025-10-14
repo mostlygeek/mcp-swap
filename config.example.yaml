@@ -1,0 +1,45 @@
+# mcp-swap YAML configuration example
+# -----------------------------------
+#
+# 💡 Tip - Use an LLM with this file!
+# This example configuration is written to be LLM friendly. Try
+# copying this file into an LLM and asking it to explain or generate
+# sections for you.
+
+# hostname: the hostname to use on the tailnet
+# - optional
+# - defaults to "mcpswap"
+hostname: mcpswap
+
+# dir: the directory to store Tailscale state
+# - optional
+# - defaults to "data"
+# - directory where tsnet state is stored
+dir: data
+
+# log: the log level to use
+# - optional
+# - defaults to "info"
+# - valid values are "debug", "info", "warn", "error
+log: debug
+
+# plugs - dictionary of mcp server configurations
+plugs:
+  # dictionary keys are strings used to identity the server internally
+  ddg:
+    # cmd: the command to run to start the MCP server
+    # - required
+    # - it is just a string, similar to what you would run on the CLI
+    # - using `|` allows for comments in the command, these will be parsed out
+    cmd: uvx duckduckgo-mcp-server
+
+    # name: a descriptive name for the server
+    # - optional
+    name: "DuckDuckGo search"
+
+    # description: a longer description more details for users
+    # - optional
+    description: >
+      Search the web using DuckDuckGo to get current information.
+      This server helps find up-to-date answers to your questions.
+      Use it when you need fresh news, facts, or general knowledge.
