@@ -33,6 +33,12 @@ plugs:
     # - using `|` allows for comments in the command, these will be parsed out
     cmd: uvx duckduckgo-mcp-server
 
+    # ttl: seconds to keep the plug alive after the last request
+    # - optional
+    # - defaults to 0 (no automatic stop)
+    ttl: 0
+
+    # name: a descriptive name
     # name: a descriptive name for the server
     # - optional
     name: "DuckDuckGo search"

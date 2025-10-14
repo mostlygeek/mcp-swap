@@ -1,7 +1,7 @@
 BUILD_DIR = build
 
 all: examples
-	go build -o mcp-plug ./mcp-plug.go
+	go build -o build/mcp-swap ./cmd/mcp-swap/mcp-swap.go
 
 examples:
 	go build -o $(BUILD_DIR)/wrongsum ./cmd/examples/wrongsum
