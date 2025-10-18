@@ -170,6 +170,14 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 
 // handleProxy delegates the request to the Manager, which will route to the appropriate Plug.
 func (s *Server) handleProxy(plugID string, w http.ResponseWriter, r *http.Request) {
+	acceptHdr := r.Header.Get("Accept")
+
+	// MCP requests for Streamable HTTP require both of these content types to be present
+	if !strings.Contains(acceptHdr, "application/json") || !strings.Contains(acceptHdr, "text/event-stream") {
+		http.Error(w, "Invalid Accept header: MCP Streamable HTTP requires 'application/json' and 'text/event-stream'", http.StatusBadRequest)
+		return
+	}
+
 	manager := s.getOrCreateManager(r)
 
 	// Add plugId to request context
