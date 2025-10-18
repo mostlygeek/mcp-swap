@@ -90,8 +90,8 @@ plugs:
 	if cfg.Hostname != "mcpswap" {
 		t.Errorf("Expected default hostname 'mcpswap', got %q", cfg.Hostname)
 	}
-	if cfg.Dir != "data" {
-		t.Errorf("Expected default dir 'data', got %q", cfg.Dir)
+	if cfg.Dir != "data/mcp-swap" {
+		t.Errorf("Expected default dir 'data/mcp-swap', got %q", cfg.Dir)
 	}
 	if cfg.Log != "info" {
 		t.Errorf("Expected default log 'info', got %q", cfg.Log)

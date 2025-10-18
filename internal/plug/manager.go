@@ -101,8 +101,9 @@ func (m *Manager) getOrStart(ctx context.Context, plugID string) (*Plug, error) 
 	// Store in map (never removed, minimal resources)
 	m.plugs[plugID] = plug
 
-	// Connect the plug
-	if err := plug.Connect(ctx); err != nil {
+	// Connect the plug with a background context (not tied to the HTTP request)
+	// The plug process should live longer than the individual HTTP request
+	if err := plug.Connect(context.Background()); err != nil {
 		return nil, fmt.Errorf("failed to connect plug %q: %w", plugID, err)
 	}
 

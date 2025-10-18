@@ -69,9 +69,9 @@ type Plug struct {
 
 	stopContext context.CancelFunc
 
-	// Message routing for JSON-RPC
-	pendingRequests map[any]chan []byte
-	requestsMu      sync.Mutex
+	// Synchronous request/response handling for stdio MCP servers
+	// stdio MCP servers process one request at a time: write to stdin, read from stdout
+	reqRespMu sync.Mutex // serializes the entire request/response cycle
 
 	// TTL management
 	ttlDuration time.Duration // from cfg.TTL (resolved at config load time)
@@ -139,14 +139,13 @@ func New(cfg *config.PlugConfig) (*Plug, error) {
 	}
 
 	return &Plug{
-		state:           PlugStateStopped,
-		ID:              cfg.ID,
-		Name:            cfg.Name,
-		Description:     cfg.Description,
-		cmdArgs:         cmdArgs,
-		env:             []string{},
-		pendingRequests: make(map[interface{}]chan []byte),
-		ttlDuration:     ttlDuration,
+		state:       PlugStateStopped,
+		ID:          cfg.ID,
+		Name:        cfg.Name,
+		Description: cfg.Description,
+		cmdArgs:     cmdArgs,
+		env:         []string{},
+		ttlDuration: ttlDuration,
 	}, nil
 }
 
@@ -224,11 +223,40 @@ func (p *Plug) Connect(ctx context.Context) error {
 		return err
 	}
 
+	// Monitor process exit in background
+	go func() {
+		err := p.cmd.Wait()
+		p.l.Lock()
+		defer p.l.Unlock()
+
+		if err != nil {
+			slog.Error("MCP server process exited with error", "plug", p.ID, "error", err)
+		} else {
+			slog.Info("MCP server process exited cleanly", "plug", p.ID)
+		}
+
+		// Transition to stopped state
+		p.state = PlugStateStopped
+
+		// Clean up pipes
+		if p.stdin != nil {
+			p.stdin.Close()
+			p.stdin = nil
+		}
+		if p.stdout != nil {
+			p.stdout.Close()
+			p.stdout = nil
+		}
+
+		// Cancel TTL timer if active
+		if p.ttlTimer != nil {
+			p.ttlTimer.Stop()
+			p.ttlTimer = nil
+		}
+	}()
+
 	// Transition: Starting -> Ready
 	p.state = PlugStateReady
-
-	// Start message router for JSON-RPC responses
-	go p.routeMessages()
 
 	// Start TTL timer if configured
 	if p.ttlDuration > 0 {
@@ -262,64 +290,34 @@ func (p *Plug) ResetTTL() {
 	})
 }
 
-// routeMessages reads from stdout and routes JSON-RPC responses to waiting requests.
-func (p *Plug) routeMessages() {
+// readResponse reads a single JSON-RPC response from stdout synchronously.
+// This must be called while holding reqRespMu.
+func (p *Plug) readResponse() ([]byte, error) {
 	scanner := bufio.NewScanner(p.stdout)
-	for scanner.Scan() {
+	if scanner.Scan() {
 		line := scanner.Bytes()
-		slog.Debug("MCP response", "body", line)
-
-		// Parse the JSON-RPC message to get the ID
-		var msg jsonRPCMessage
-		if err := json.Unmarshal(line, &msg); err != nil {
-			slog.Error("Failed to parse JSON-RPC message", "error", err, "line", string(line))
-			continue
-		}
-
-		// If this is a response (has an ID), route it to the waiting request
-		if msg.ID != nil {
-			p.requestsMu.Lock()
-			ch, exists := p.pendingRequests[msg.ID]
-			if exists {
-				delete(p.pendingRequests, msg.ID)
-				p.requestsMu.Unlock()
-
-				// Send the full line to the waiting request
-				select {
-				case ch <- line:
-				default:
-					slog.Error("Failed to send response to waiting request", "id", msg.ID)
-				}
-			} else {
-				p.requestsMu.Unlock()
-				slog.Warn("Received response for unknown request ID", "id", msg.ID)
-			}
-		} else {
-			// This is a notification (no ID) - log it
-			slog.Debug("Received JSON-RPC notification", "method", msg.Method)
-		}
+		slog.Debug("MCP response", "body", string(line))
+		// Make a copy since scanner.Bytes() buffer will be reused
+		result := make([]byte, len(line))
+		copy(result, line)
+		return result, nil
 	}
 
 	if err := scanner.Err(); err != nil {
-		slog.Error("Error reading from MCP server stdout", "error", err)
+		return nil, fmt.Errorf("error reading from MCP server stdout: %w", err)
 	}
+
+	return nil, io.EOF
 }
 
 // ServeHTTP handles HTTP requests by proxying them as JSON-RPC messages to the MCP server.
+// Stdio MCP servers are synchronous: one request written to stdin, one response read from stdout.
 func (p *Plug) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Check state before processing
 	if !p.IsReady() {
 		http.Error(w, "MCP server not ready", http.StatusServiceUnavailable)
 		return
 	}
-
-	p.l.RLock()
-	if p.stdin == nil {
-		p.l.RUnlock()
-		http.Error(w, "MCP server pipes not available", http.StatusInternalServerError)
-		return
-	}
-	p.l.RUnlock()
 
 	// Read the request body
 	body, err := io.ReadAll(r.Body)
@@ -340,44 +338,38 @@ func (p *Plug) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Check if this is a notification (no ID) - notifications don't expect responses
 	isNotification := reqMsg.ID == nil
 
-	var responseCh chan []byte
-	if !isNotification {
-		// Create a response channel for this request
-		responseCh = make(chan []byte, 1)
+	// Serialize the entire request/response cycle
+	// This ensures stdio MCP servers only handle one request at a time
+	p.reqRespMu.Lock()
+	defer p.reqRespMu.Unlock()
 
-		// Register this request ID with our router
-		p.requestsMu.Lock()
-		p.pendingRequests[reqMsg.ID] = responseCh
-		p.requestsMu.Unlock()
-
-		// Clean up if we don't get a response
-		defer func() {
-			p.requestsMu.Lock()
-			delete(p.pendingRequests, reqMsg.ID)
-			p.requestsMu.Unlock()
-		}()
+	// Verify stdin is still available after acquiring lock
+	p.l.RLock()
+	if p.stdin == nil || p.stdout == nil {
+		p.l.RUnlock()
+		http.Error(w, "MCP server pipes not available", http.StatusInternalServerError)
+		return
 	}
+	stdin := p.stdin
+	p.l.RUnlock()
 
 	// Write the request to the MCP server's stdin
 	// MCP protocol uses JSON-RPC 2.0 over stdio with newline-delimited messages
-	p.l.RLock()
-	_, err = p.stdin.Write(body)
+	_, err = stdin.Write(body)
 	if err != nil {
-		p.l.RUnlock()
+		slog.Debug("Error writing to MCP server stdin", slog.Any("error", err), slog.String("plug", p.ID))
 		http.Error(w, "Failed to write to MCP server", http.StatusInternalServerError)
 		return
 	}
 
 	// Ensure message ends with newline for MCP protocol
 	if len(body) == 0 || body[len(body)-1] != '\n' {
-		_, err = p.stdin.Write([]byte("\n"))
+		_, err = stdin.Write([]byte("\n"))
 		if err != nil {
-			p.l.RUnlock()
 			http.Error(w, "Failed to write newline to MCP server", http.StatusInternalServerError)
 			return
 		}
 	}
-	p.l.RUnlock()
 
 	// Notifications don't get responses - return success immediately
 	if isNotification {
@@ -387,11 +379,27 @@ func (p *Plug) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Wait for response with 5 second timeout
+	// Read the synchronous response with timeout
+	type result struct {
+		data []byte
+		err  error
+	}
+	resultCh := make(chan result, 1)
+
+	go func() {
+		data, err := p.readResponse()
+		resultCh <- result{data: data, err: err}
+	}()
+
 	select {
-	case response := <-responseCh:
+	case res := <-resultCh:
+		if res.err != nil {
+			slog.Error("Error reading from MCP server", "error", res.err, "id", reqMsg.ID)
+			http.Error(w, "Failed to read MCP server response", http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write(response)
+		w.Write(res.data)
 		// Reset TTL after successful request
 		p.ResetTTL()
 	case <-time.After(5 * time.Second):
@@ -406,6 +414,8 @@ func (p *Plug) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *Plug) Close() {
 	p.l.Lock()
 	defer p.l.Unlock()
+
+	slog.Debug("Close() called", "plug", p.ID, "state", p.state)
 
 	// Check current state
 	switch p.state {
@@ -428,6 +438,7 @@ func (p *Plug) Close() {
 
 	// Stop the process
 	if p.stopContext != nil {
+		slog.Debug("Cancelling context to stop process", "plug", p.ID)
 		p.stopContext()
 	}
 
