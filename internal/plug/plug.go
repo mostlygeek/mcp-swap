@@ -167,10 +167,13 @@ func (p *Plug) Connect(ctx context.Context) error {
 	p.l.Lock()
 	defer p.l.Unlock()
 
+	slog.Debug("Connect called", "plug", p.ID, "state", p.state)
+
 	// Check current state
 	switch p.state {
 	case PlugStateReady:
 		// Already connected, idempotent
+		slog.Debug("Plug already connected", "plug", p.ID)
 		return nil
 	case PlugStateStarting:
 		return errors.New("plug is already starting")
@@ -180,6 +183,7 @@ func (p *Plug) Connect(ctx context.Context) error {
 
 	// Transition: Stopped -> Starting
 	p.state = PlugStateStarting
+	slog.Info("Starting plug process", "plug", p.ID, "cmd", p.cmdArgs)
 
 	cmdContext, stopContext := context.WithCancel(ctx)
 	p.stopContext = stopContext
@@ -257,11 +261,13 @@ func (p *Plug) Connect(ctx context.Context) error {
 
 	// Transition: Starting -> Ready
 	p.state = PlugStateReady
+	slog.Info("Plug process ready", "plug", p.ID)
 
 	// Start TTL timer if configured
 	if p.ttlDuration > 0 {
+		slog.Debug("Starting TTL timer", "plug", p.ID, "duration", p.ttlDuration)
 		p.ttlTimer = time.AfterFunc(p.ttlDuration, func() {
-			slog.Info("TTL expired, stopping plug", "id", p.ID)
+			slog.Info("TTL expired, stopping plug", "plug", p.ID)
 			p.Close()
 		})
 	}
@@ -279,13 +285,15 @@ func (p *Plug) ResetTTL() {
 		return
 	}
 
+	slog.Debug("Resetting TTL timer", "plug", p.ID, "duration", p.ttlDuration)
+
 	// Cancel old timer and create new one
 	if p.ttlTimer != nil {
 		p.ttlTimer.Stop()
 	}
 
 	p.ttlTimer = time.AfterFunc(p.ttlDuration, func() {
-		slog.Info("TTL expired, stopping plug", "id", p.ID)
+		slog.Info("TTL expired, stopping plug", "plug", p.ID)
 		p.Close()
 	})
 }
@@ -315,6 +323,7 @@ func (p *Plug) readResponse() ([]byte, error) {
 func (p *Plug) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Check state before processing
 	if !p.IsReady() {
+		slog.Warn("Request received but plug not ready", "plug", p.ID, "state", p.State())
 		http.Error(w, "MCP server not ready", http.StatusServiceUnavailable)
 		return
 	}
@@ -322,6 +331,7 @@ func (p *Plug) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Read the request body
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		slog.Error("Failed to read request body", "plug", p.ID, "error", err)
 		http.Error(w, "Failed to read request body", http.StatusBadRequest)
 		return
 	}
@@ -331,12 +341,19 @@ func (p *Plug) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Parse the request to extract the JSON-RPC ID
 	var reqMsg jsonRPCMessage
 	if err := json.Unmarshal(body, &reqMsg); err != nil {
+		slog.Error("Invalid JSON-RPC request", "plug", p.ID, "error", err)
 		http.Error(w, "Invalid JSON-RPC request", http.StatusBadRequest)
 		return
 	}
 
 	// Check if this is a notification (no ID) - notifications don't expect responses
 	isNotification := reqMsg.ID == nil
+
+	if isNotification {
+		slog.Debug("Handling JSON-RPC notification", "plug", p.ID, "method", reqMsg.Method)
+	} else {
+		slog.Debug("Handling JSON-RPC request", "plug", p.ID, "method", reqMsg.Method, "id", reqMsg.ID)
+	}
 
 	// Serialize the entire request/response cycle
 	// This ensures stdio MCP servers only handle one request at a time
@@ -347,6 +364,7 @@ func (p *Plug) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.l.RLock()
 	if p.stdin == nil || p.stdout == nil {
 		p.l.RUnlock()
+		slog.Error("MCP server pipes not available", "plug", p.ID)
 		http.Error(w, "MCP server pipes not available", http.StatusInternalServerError)
 		return
 	}
@@ -357,7 +375,7 @@ func (p *Plug) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// MCP protocol uses JSON-RPC 2.0 over stdio with newline-delimited messages
 	_, err = stdin.Write(body)
 	if err != nil {
-		slog.Debug("Error writing to MCP server stdin", slog.Any("error", err), slog.String("plug", p.ID))
+		slog.Error("Error writing to MCP server stdin", "plug", p.ID, "error", err)
 		http.Error(w, "Failed to write to MCP server", http.StatusInternalServerError)
 		return
 	}
@@ -366,13 +384,17 @@ func (p *Plug) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(body) == 0 || body[len(body)-1] != '\n' {
 		_, err = stdin.Write([]byte("\n"))
 		if err != nil {
+			slog.Error("Failed to write newline to MCP server", "plug", p.ID, "error", err)
 			http.Error(w, "Failed to write newline to MCP server", http.StatusInternalServerError)
 			return
 		}
 	}
 
+	slog.Debug("Request written to MCP server stdin", "plug", p.ID)
+
 	// Notifications don't get responses - return success immediately
 	if isNotification {
+		slog.Debug("Notification sent successfully", "plug", p.ID, "method", reqMsg.Method)
 		w.WriteHeader(http.StatusNoContent)
 		// Reset TTL after successful request
 		p.ResetTTL()
@@ -394,16 +416,17 @@ func (p *Plug) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	select {
 	case res := <-resultCh:
 		if res.err != nil {
-			slog.Error("Error reading from MCP server", "error", res.err, "id", reqMsg.ID)
+			slog.Error("Error reading from MCP server", "plug", p.ID, "error", res.err, "id", reqMsg.ID)
 			http.Error(w, "Failed to read MCP server response", http.StatusInternalServerError)
 			return
 		}
+		slog.Debug("Response received from MCP server", "plug", p.ID, "id", reqMsg.ID)
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(res.data)
 		// Reset TTL after successful request
 		p.ResetTTL()
 	case <-time.After(5 * time.Second):
-		slog.Error("Timeout reading from MCP server", "id", reqMsg.ID)
+		slog.Error("Timeout reading from MCP server", "plug", p.ID, "id", reqMsg.ID)
 		http.Error(w, "MCP server response timeout", http.StatusGatewayTimeout)
 		return
 	}

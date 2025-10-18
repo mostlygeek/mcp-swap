@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 
@@ -53,13 +54,17 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Extract plugId from context (Server adds it before calling Manager)
 	plugID, ok := PlugIDFromContext(r.Context())
 	if !ok || plugID == "" {
+		slog.Error("Plug ID not found in request context", "user", m.userID)
 		http.Error(w, "plug ID not found in request context", http.StatusBadRequest)
 		return
 	}
 
+	slog.Debug("Manager received request", "user", m.userID, "plug", plugID, "method", r.Method)
+
 	// Get or start the plug
 	plug, err := m.getOrStart(r.Context(), plugID)
 	if err != nil {
+		slog.Error("Failed to get or start plug", "user", m.userID, "plug", plugID, "error", err)
 		http.Error(w, fmt.Sprintf("failed to start plug: %v", err), http.StatusServiceUnavailable)
 		return
 	}
@@ -79,22 +84,40 @@ func (m *Manager) getOrStart(ctx context.Context, plugID string) (*Plug, error) 
 	if exists {
 		// Plug exists, check if it's ready
 		if plug.IsReady() {
+			slog.Debug("Using existing ready plug", "user", m.userID, "plug", plugID)
 			return plug, nil
 		}
+
+		// If plug is stopped, restart it
+		if plug.State() == PlugStateStopped {
+			slog.Info("Restarting stopped plug", "user", m.userID, "plug", plugID)
+			if err := plug.Connect(context.Background()); err != nil {
+				slog.Error("Failed to restart plug", "user", m.userID, "plug", plugID, "error", err)
+				return nil, fmt.Errorf("failed to restart plug %q: %w", plugID, err)
+			}
+			slog.Info("Plug restarted successfully", "user", m.userID, "plug", plugID)
+			return plug, nil
+		}
+
 		// Plug exists but not ready (Starting/Stopping)
+		slog.Warn("Plug exists but not ready", "user", m.userID, "plug", plugID, "state", plug.State())
 		return nil, fmt.Errorf("plug %q is not ready (state: %s)", plugID, plug.State())
 	}
 
 	// Plug doesn't exist, create and start it
+	slog.Info("Starting new plug", "user", m.userID, "plug", plugID)
+
 	// Look up PlugConfig by plugId
 	plugConfig, ok := m.config.Plugs[plugID]
 	if !ok {
+		slog.Error("Plug not found in configuration", "user", m.userID, "plug", plugID)
 		return nil, fmt.Errorf("plug %q not found in configuration", plugID)
 	}
 
 	// Create new Plug
 	plug, err := New(plugConfig)
 	if err != nil {
+		slog.Error("Failed to create plug", "user", m.userID, "plug", plugID, "error", err)
 		return nil, fmt.Errorf("failed to create plug %q: %w", plugID, err)
 	}
 
@@ -104,9 +127,11 @@ func (m *Manager) getOrStart(ctx context.Context, plugID string) (*Plug, error) 
 	// Connect the plug with a background context (not tied to the HTTP request)
 	// The plug process should live longer than the individual HTTP request
 	if err := plug.Connect(context.Background()); err != nil {
+		slog.Error("Failed to connect plug", "user", m.userID, "plug", plugID, "error", err)
 		return nil, fmt.Errorf("failed to connect plug %q: %w", plugID, err)
 	}
 
+	slog.Info("Plug started successfully", "user", m.userID, "plug", plugID)
 	return plug, nil
 }
 
@@ -116,12 +141,16 @@ func (m *Manager) Stop(plugID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	slog.Info("Stopping plug", "user", m.userID, "plug", plugID)
+
 	plug, exists := m.plugs[plugID]
 	if !exists {
+		slog.Error("Plug not found for stop", "user", m.userID, "plug", plugID)
 		return fmt.Errorf("plug %q not found", plugID)
 	}
 
 	plug.Close()
+	slog.Info("Plug stopped", "user", m.userID, "plug", plugID)
 	return nil
 }
 
