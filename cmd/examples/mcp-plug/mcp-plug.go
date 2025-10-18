@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"strings"
 
+	"github.com/mostlygeek/mcp-swap/internal/config"
 	"github.com/mostlygeek/mcp-swap/internal/plug"
 	"tailscale.com/tsnet"
 )
@@ -48,14 +49,28 @@ func main() {
 		os.Exit(1)
 	}
 
-	if len(cmd) > 0 {
-		slog.Debug("command to execute", slog.Any("cmd", cmd))
+	if len(cmd) == 0 {
+		slog.Error("no command specified")
+		os.Exit(1)
+	}
+
+	slog.Debug("command to execute", slog.Any("cmd", cmd))
+
+	// Create a plug config from command line args
+	plugCfg := &config.PlugConfig{
+		ID:          "mcp-plug",
+		Name:        "MCP Plug Example",
+		Description: "Example MCP server running via mcp-plug",
+		Cmd:         strings.Join(cmd, " "),
 	}
 
 	// Connect the plug
-	mcpPlug := plug.New(cmd, os.Environ(), func(s string) {
-		slog.Debug(fmt.Sprintf("plug> %s", s))
-	})
+	mcpPlug, err := plug.New(plugCfg)
+	if err != nil {
+		slog.Error("error creating plug", slog.Any("error", err))
+		os.Exit(1)
+	}
+
 	if err := mcpPlug.Connect(context.Background()); err != nil {
 		slog.Error("error connecting to plug", slog.Any("error", err))
 		os.Exit(1)
