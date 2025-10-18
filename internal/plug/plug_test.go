@@ -11,21 +11,27 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/mostlygeek/mcp-swap/internal/config"
 )
 
 // findWrongsumBinary returns the path to the wrongsum binary
 func findWrongsumBinary(t *testing.T) string {
 	t.Helper()
 
-	// Get the current file path
-	_, filename, _, ok := runtime.Caller(0)
+	// Get the current file path (skip 1 frame due to Helper)
+	_, filename, _, ok := runtime.Caller(1)
 	if !ok {
 		t.Fatal("Failed to get current file path")
 	}
 
 	// Build path to wrongsum binary
-	projectRoot := filepath.Dir(filepath.Dir(filename))
+	// From internal/plug/plug_test.go, go up 2 levels to project root
+	projectRoot := filepath.Dir(filepath.Dir(filepath.Dir(filename)))
 	wrongsumPath := filepath.Join(projectRoot, "build", "wrongsum")
+
+	t.Logf("Project root: %s", projectRoot)
+	t.Logf("Wrongsum path: %s", wrongsumPath)
 
 	return wrongsumPath
 }
@@ -36,9 +42,17 @@ func TestPlugMCPFlow(t *testing.T) {
 
 	// Create a plug with the wrongsum MCP server
 	wrongsumPath := findWrongsumBinary(t)
-	plug := New([]string{wrongsumPath}, nil, func(msg string) {
-		t.Logf("stderr: %s", msg)
-	})
+	cfg := &config.PlugConfig{
+		ID:   "wrongsum",
+		Cmd:  wrongsumPath,
+		TTL:  0,
+		Name: "Wrongsum Test",
+	}
+
+	plug, err := New(cfg)
+	if err != nil {
+		t.Fatalf("Failed to create plug: %v", err)
+	}
 
 	// Connect to the MCP server
 	if err := plug.Connect(ctx); err != nil {
@@ -261,7 +275,16 @@ func TestPlugMCPFlow(t *testing.T) {
 
 func TestPlugNotConnected(t *testing.T) {
 	// Create a plug but don't connect
-	plug := New([]string{"echo"}, nil, nil)
+	cfg := &config.PlugConfig{
+		ID:  "test",
+		Cmd: "echo test",
+		TTL: 0,
+	}
+
+	plug, err := New(cfg)
+	if err != nil {
+		t.Fatalf("Failed to create plug: %v", err)
+	}
 
 	req := httptest.NewRequest("POST", "/", bytes.NewReader([]byte("{}")))
 	w := httptest.NewRecorder()
@@ -274,20 +297,21 @@ func TestPlugNotConnected(t *testing.T) {
 	}
 }
 
-func TestPlugTimeout(t *testing.T) {
-	t.Skip("Skipping timeout test - requires a non-responsive MCP server to test properly")
-	// Note: The MCP server responds even to unknown methods with an error response,
-	// so we can't easily trigger a timeout without a specially crafted test server.
-	// This test would be better suited as an integration test with a mock server
-	// that doesn't respond.
-}
-
 func TestPlugConcurrentRequests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	wrongsumPath := findWrongsumBinary(t)
-	plug := New([]string{wrongsumPath}, nil, nil)
+	cfg := &config.PlugConfig{
+		ID:  "wrongsum",
+		Cmd: wrongsumPath,
+		TTL: 0,
+	}
+
+	plug, err := New(cfg)
+	if err != nil {
+		t.Fatalf("Failed to create plug: %v", err)
+	}
 
 	if err := plug.Connect(ctx); err != nil {
 		t.Fatalf("Failed to connect: %v", err)
@@ -337,5 +361,194 @@ func TestPlugConcurrentRequests(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("Timeout waiting for concurrent requests")
 		}
+	}
+}
+
+func TestPlugStateTransitions(t *testing.T) {
+	ctx := context.Background()
+
+	cfg := &config.PlugConfig{
+		ID:  "test",
+		Cmd: "sleep 1",
+		TTL: 0,
+	}
+
+	plug, err := New(cfg)
+	if err != nil {
+		t.Fatalf("Failed to create plug: %v", err)
+	}
+
+	// Initial state should be Stopped
+	if plug.State() != PlugStateStopped {
+		t.Errorf("Expected initial state Stopped, got %s", plug.State())
+	}
+
+	// Connect should transition to Ready
+	if err := plug.Connect(ctx); err != nil {
+		t.Fatalf("Failed to connect: %v", err)
+	}
+
+	if plug.State() != PlugStateReady {
+		t.Errorf("Expected state Ready after connect, got %s", plug.State())
+	}
+
+	// IsReady should return true
+	if !plug.IsReady() {
+		t.Error("Expected IsReady() to return true")
+	}
+
+	// Close should transition to Stopped
+	plug.Close()
+
+	if plug.State() != PlugStateStopped {
+		t.Errorf("Expected state Stopped after close, got %s", plug.State())
+	}
+
+	// IsReady should return false
+	if plug.IsReady() {
+		t.Error("Expected IsReady() to return false after close")
+	}
+}
+
+func TestPlugTTL(t *testing.T) {
+	ctx := context.Background()
+
+	// Create plug with 500ms TTL
+	cfg := &config.PlugConfig{
+		ID:  "test",
+		Cmd: "sleep 10",
+		TTL: 1, // 1 second
+	}
+
+	plug, err := New(cfg)
+	if err != nil {
+		t.Fatalf("Failed to create plug: %v", err)
+	}
+
+	// Connect
+	if err := plug.Connect(ctx); err != nil {
+		t.Fatalf("Failed to connect: %v", err)
+	}
+
+	// Plug should be ready
+	if !plug.IsReady() {
+		t.Error("Expected plug to be ready")
+	}
+
+	// Wait for TTL to expire (with margin)
+	time.Sleep(1200 * time.Millisecond)
+
+	// Plug should be stopped
+	if plug.IsReady() {
+		t.Error("Expected plug to be stopped after TTL expiration")
+	}
+}
+
+func TestPlugTTLReset(t *testing.T) {
+	ctx := context.Background()
+
+	// Create plug with 1 second TTL
+	cfg := &config.PlugConfig{
+		ID:  "test",
+		Cmd: "sleep 10",
+		TTL: 1,
+	}
+
+	plug, err := New(cfg)
+	if err != nil {
+		t.Fatalf("Failed to create plug: %v", err)
+	}
+
+	// Connect
+	if err := plug.Connect(ctx); err != nil {
+		t.Fatalf("Failed to connect: %v", err)
+	}
+
+	// Wait 600ms (60% of TTL)
+	time.Sleep(600 * time.Millisecond)
+
+	// Reset TTL
+	plug.ResetTTL()
+
+	// Wait another 600ms (total 1200ms, but TTL was reset at 600ms)
+	time.Sleep(600 * time.Millisecond)
+
+	// Plug should still be ready (TTL was reset)
+	if !plug.IsReady() {
+		t.Error("Expected plug to still be ready after TTL reset")
+	}
+
+	// Clean up
+	plug.Close()
+}
+
+func TestSanitizeCommand(t *testing.T) {
+	tests := []struct {
+		name        string
+		input       string
+		expected    []string
+		expectError bool
+	}{
+		{
+			name:     "simple command",
+			input:    "echo hello",
+			expected: []string{"echo", "hello"},
+		},
+		{
+			name:     "command with quotes",
+			input:    `echo "hello world"`,
+			expected: []string{"echo", "hello world"},
+		},
+		{
+			name: "multiline with comments",
+			input: `# This is a comment
+python -m server
+# Another comment`,
+			expected: []string{"python", "-m", "server"},
+		},
+		{
+			name: "command with flags",
+			input: `uvx --quiet mcp-server \
+  --port 8080`,
+			expected: []string{"uvx", "--quiet", "mcp-server", "--port", "8080"},
+		},
+		{
+			name:        "empty after comments",
+			input:       "# Only comments\n# Nothing else",
+			expectError: true,
+		},
+		{
+			name:        "empty string",
+			input:       "",
+			expectError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := SanitizeCommand(tt.input)
+
+			if tt.expectError {
+				if err == nil {
+					t.Error("Expected error but got none")
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+
+			if len(result) != len(tt.expected) {
+				t.Errorf("Expected %d args, got %d: %v", len(tt.expected), len(result), result)
+				return
+			}
+
+			for i := range result {
+				if result[i] != tt.expected[i] {
+					t.Errorf("Arg %d: expected %q, got %q", i, tt.expected[i], result[i])
+				}
+			}
+		})
 	}
 }
