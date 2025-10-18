@@ -12,7 +12,7 @@ import (
 // Config represents the mcp-swap configuration.
 type Config struct {
 	Hostname string                 `yaml:"hostname"` // default: "mcpswap"
-	Dir      string                 `yaml:"dir"`      // default: "data"
+	Dir      string                 `yaml:"dir"`      // default: "data/mcp-swap"
 	Log      string                 `yaml:"log"`      // default: "info"
 	TTL      int                    `yaml:"ttl"`      // default: 0 (no timeout)
 	Plugs    map[string]*PlugConfig `yaml:"plugs"`    // map with string keys
@@ -52,7 +52,7 @@ func LoadFromReader(r io.Reader) (*Config, error) {
 		cfg.Hostname = "mcpswap"
 	}
 	if cfg.Dir == "" {
-		cfg.Dir = "data"
+		cfg.Dir = "data/mcp-swap"
 	}
 	if cfg.Log == "" {
 		cfg.Log = "info"

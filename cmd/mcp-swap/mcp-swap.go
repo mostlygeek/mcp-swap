@@ -87,6 +87,27 @@ func main() {
 
 	slog.Info("Listening on tailnet", "url", fmt.Sprintf("https://%s", strings.TrimSuffix(st.Self.DNSName, ".")))
 
+	// Create CORS middleware (permissive)
+	corsMiddleware := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Set permissive CORS headers
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "*")
+			w.Header().Set("Access-Control-Expose-Headers", "*")
+			w.Header().Set("Access-Control-Max-Age", "86400")
+
+			// Handle preflight OPTIONS request
+			if r.Method == "OPTIONS" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+
+			// Call next handler
+			next.ServeHTTP(w, r)
+		})
+	}
+
 	// Create authentication middleware
 	authMiddleware := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -121,8 +142,12 @@ func main() {
 	}
 
 	// Create the final handler (optionally wrapped with debug middleware)
+	// Handler chain (innermost to outermost):
+	// plugServer -> authMiddleware -> corsMiddleware -> debugPrintRequest
+	// This ensures CORS headers are added to all responses including auth failures
 	var handler http.Handler = plugServer
 	handler = authMiddleware(handler)
+	handler = corsMiddleware(handler)
 
 	if *flagDebugAllRequests {
 		handler = debugPrintRequest(handler)
@@ -185,7 +210,7 @@ func debugPrintRequest(next http.Handler) http.Handler {
 			for name, values := range r.URL.Query() {
 				for _, value := range values {
 					fmt.Printf("[DEBUG REQUEST]   %s: %s\n", name, value)
-			}
+				}
 			}
 		}
 

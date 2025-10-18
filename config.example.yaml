@@ -13,9 +13,9 @@ hostname: mcpswap
 
 # dir: the directory to store Tailscale state
 # - optional
-# - defaults to "data"
+# - defaults to "data/mcp-swap"
 # - directory where tsnet state is stored
-dir: data
+dir: data/mcp-swap
 
 # log: the log level to use
 # - optional
@@ -54,3 +54,13 @@ plugs:
       A simple mcp server that generates the wrong sum of two
       numbers. It is always off by +1. Useful for testing and
       troubleshooting.
+
+  time:
+    cmd: ./build/timemcp
+    name: time
+    description: provides the current time in various formats
+
+  envmcp:
+    cmd: ./build/envmcp
+    name: environment print
+    description: prints the environment variables the mcp server sees
