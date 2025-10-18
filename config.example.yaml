@@ -31,7 +31,7 @@ ttl: 0
 # plugs - dictionary of mcp server configurations
 plugs:
   # dictionary keys are strings used to identity the server internally
-  ddg:
+  wrongsum:
     # cmd: the command to run to start the MCP server
     # - required
     # - it is just a string, similar to what you would run on the CLI
