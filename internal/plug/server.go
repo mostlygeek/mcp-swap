@@ -2,6 +2,7 @@ package plug
 
 import (
 	"context"
+	"embed"
 	"fmt"
 	"html/template"
 	"log/slog"
@@ -12,6 +13,9 @@ import (
 	"github.com/mostlygeek/mcp-swap/internal/config"
 	"golang.org/x/sync/errgroup"
 )
+
+//go:embed templates/*.html
+var templatesFS embed.FS
 
 // User represents a Tailscale user.
 type User struct {
@@ -56,7 +60,6 @@ func NewServer(cfg *config.Config) *Server {
 //   - GET / -> handleList
 //   - POST /m/{plugId} -> handleProxy
 //   - DELETE /m/{plugId} -> handleStop
-//   - GET /m/{plugId} -> 405 Method Not Allowed
 //   - Everything else -> 404 Not Found
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Extract User from context (injected by auth middleware outside Server)
@@ -91,9 +94,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case http.MethodDelete:
 			s.handleStop(plugID, w, r)
-			return
-		case http.MethodGet:
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		default:
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -241,98 +241,4 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 // htmlTemplate is the HTML template for the plug list page.
-var htmlTemplate = template.Must(template.New("list").Parse(`<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>MCP Swap - Available Plugs</title>
-    <style>
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-            max-width: 800px;
-            margin: 40px auto;
-            padding: 0 20px;
-            line-height: 1.6;
-            color: #333;
-        }
-        h1 {
-            color: #2c3e50;
-            border-bottom: 2px solid #3498db;
-            padding-bottom: 10px;
-        }
-        ul {
-            list-style: none;
-            padding: 0;
-        }
-        li {
-            background: #f8f9fa;
-            border-left: 4px solid #3498db;
-            margin: 15px 0;
-            padding: 15px;
-            border-radius: 4px;
-        }
-        .plug-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 8px;
-        }
-        .plug-name {
-            font-weight: 600;
-            font-size: 1.1em;
-            color: #2c3e50;
-        }
-        .plug-status {
-            font-size: 0.9em;
-            padding: 4px 12px;
-            border-radius: 12px;
-            font-weight: 500;
-        }
-        .status-running {
-            background: #d4edda;
-            color: #155724;
-        }
-        .status-stopped {
-            background: #e2e3e5;
-            color: #6c757d;
-        }
-        .plug-description {
-            color: #666;
-            font-size: 0.95em;
-            margin-top: 8px;
-        }
-        .plug-id {
-            color: #999;
-            font-size: 0.85em;
-            font-family: monospace;
-        }
-    </style>
-</head>
-<body>
-    <h1>Available MCP Servers</h1>
-    {{if .Plugs}}
-    <ul>
-        {{range .Plugs}}
-        <li>
-            <div class="plug-header">
-                <div>
-                    <div class="plug-name">{{.Name}}</div>
-                    <div class="plug-id">{{.ID}}</div>
-                </div>
-                <span class="plug-status {{if eq .Status "Running"}}status-running{{else}}status-stopped{{end}}">
-                    {{.Status}}
-                </span>
-            </div>
-            {{if .Description}}
-            <div class="plug-description">{{.Description}}</div>
-            {{end}}
-        </li>
-        {{end}}
-    </ul>
-    {{else}}
-    <p>No MCP servers configured.</p>
-    {{end}}
-</body>
-</html>
-`))
+var htmlTemplate = template.Must(template.ParseFS(templatesFS, "templates/list.html"))
