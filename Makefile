@@ -10,7 +10,7 @@ examples:
 
 # use cached test results while developing
 test: examples
-	go test -short ./internal/...
+	go test -race -timeout 30s -short ./internal/...
 	staticcheck ./internal/... || true
 
 $(BUILD_DIR):

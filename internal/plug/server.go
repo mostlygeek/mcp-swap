@@ -58,7 +58,8 @@ func NewServer(cfg *config.Config) *Server {
 // ServeHTTP implements http.Handler.
 // It routes requests based on path and method:
 //   - GET / -> handleList
-//   - POST /m/{plugId} -> handleProxy
+//   - POST /mcp -> handleProxy (gateway mode)
+//   - POST /m/{plugId} -> handleProxy (individual plug mode)
 //   - DELETE /m/{plugId} -> handleStop
 //   - Everything else -> 404 Not Found
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -78,6 +79,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// POST /mcp - gateway mode (aggregates all plugs)
+	if path == "/mcp" && r.Method == http.MethodPost {
+		s.handleProxy(w, r)
+		return
+	}
+
 	// Routes under /m/{plugId}
 	if strings.HasPrefix(path, "/m/") {
 		plugID := strings.TrimPrefix(path, "/m/")
@@ -90,7 +97,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		switch r.Method {
 		case http.MethodPost:
-			s.handleProxy(plugID, w, r)
+			s.handleProxy(w, r)
 			return
 		case http.MethodDelete:
 			s.handleStop(plugID, w, r)
@@ -168,8 +175,16 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleProxy delegates the request to the Manager, which will route to the appropriate Plug.
-func (s *Server) handleProxy(plugID string, w http.ResponseWriter, r *http.Request) {
+// handleProxy delegates ALL POST requests to Manager.ServeHTTP.
+// Manager extracts plugID from r.URL.Path to determine mode:
+//   - /mcp -> gateway mode (aggregate all plugs)
+//   - /m/{plugId} -> individual plug mode (route to specific plug)
+//
+// IMPORTANT: Validates Accept header for MCP Streamable HTTP.
+// This identifies a valid Streamable HTTP MCP request.
+// MCP Streamable HTTP requires BOTH content types to be present in Accept header.
+// This check applies to BOTH /mcp and /m/{plugId} endpoints.
+func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	acceptHdr := r.Header.Get("Accept")
 
 	// MCP requests for Streamable HTTP require both of these content types to be present
@@ -180,11 +195,8 @@ func (s *Server) handleProxy(plugID string, w http.ResponseWriter, r *http.Reque
 
 	manager := s.getOrCreateManager(r)
 
-	// Add plugId to request context
-	ctx := ContextWithPlugID(r.Context(), plugID)
-
-	// Delegate to manager.ServeHTTP (Manager extracts plugId from context)
-	manager.ServeHTTP(w, r.WithContext(ctx))
+	// Simply delegate - Manager handles path parsing
+	manager.ServeHTTP(w, r)
 }
 
 // handleStop stops the specified plug for the user.

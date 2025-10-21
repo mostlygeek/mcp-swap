@@ -260,6 +260,9 @@ func (p *Plug) Connect(ctx context.Context) error {
 	}()
 
 	// Transition: Starting -> Ready
+	// The plug process is ready to receive requests
+	// The MCP initialization handshake will be performed by the client
+	// when they send their first initialize request
 	p.state = PlugStateReady
 	slog.Info("Plug process ready", "plug", p.ID)
 
@@ -272,6 +275,114 @@ func (p *Plug) Connect(ctx context.Context) error {
 		})
 	}
 
+	return nil
+}
+
+// InitializeForGateway performs MCP initialization handshake for gateway caching purposes.
+// This is called by the Manager when initializing the gateway cache to query plug capabilities.
+// Regular client requests are proxied through without this initialization.
+// Per MCP specification, the sequence is:
+// 1. Send initialize request with protocol version and capabilities
+// 2. Wait for initialize response from server
+// 3. Send initialized notification
+func (p *Plug) InitializeForGateway(ctx context.Context) error {
+	slog.Debug("Starting MCP initialization handshake for gateway", "plug", p.ID)
+
+	// Serialize the request/response cycle
+	p.reqRespMu.Lock()
+	defer p.reqRespMu.Unlock()
+
+	// Verify stdin/stdout available
+	p.l.RLock()
+	stdin := p.stdin
+	p.l.RUnlock()
+
+	if stdin == nil {
+		return fmt.Errorf("plug pipes not available")
+	}
+
+	// Step 1: Send initialize request
+	params := map[string]any{
+		"protocolVersion": "2024-11-05",
+		"capabilities":    map[string]any{},
+		"clientInfo": map[string]any{
+			"name":    "mcp-swap-gateway",
+			"version": "1.0.0",
+		},
+	}
+
+	fullRequest := struct {
+		JSONRPC string `json:"jsonrpc"`
+		ID      int    `json:"id"`
+		Method  string `json:"method"`
+		Params  any    `json:"params"`
+	}{
+		JSONRPC: "2.0",
+		ID:      0,
+		Method:  "initialize",
+		Params:  params,
+	}
+
+	reqBody, err := json.Marshal(fullRequest)
+	if err != nil {
+		return fmt.Errorf("failed to marshal initialize request: %w", err)
+	}
+
+	slog.Debug("Sending initialize request", "plug", p.ID)
+
+	// Write the request
+	_, err = stdin.Write(reqBody)
+	if err != nil {
+		return fmt.Errorf("failed to write initialize request: %w", err)
+	}
+	_, err = stdin.Write([]byte("\n"))
+	if err != nil {
+		return fmt.Errorf("failed to write newline: %w", err)
+	}
+
+	// Step 2: Read initialize response
+	respBody, err := p.readResponse()
+	if err != nil {
+		return fmt.Errorf("failed to read initialize response: %w", err)
+	}
+
+	var initResp jsonRPCMessage
+	if err := json.Unmarshal(respBody, &initResp); err != nil {
+		return fmt.Errorf("failed to parse initialize response: %w", err)
+	}
+
+	if initResp.Error != nil {
+		return fmt.Errorf("initialize request failed: %s", string(initResp.Error))
+	}
+
+	slog.Debug("Received initialize response", "plug", p.ID)
+
+	// Step 3: Send initialized notification (no ID = notification)
+	initNotification := struct {
+		JSONRPC string `json:"jsonrpc"`
+		Method  string `json:"method"`
+	}{
+		JSONRPC: "2.0",
+		Method:  "notifications/initialized",
+	}
+
+	notifBody, err := json.Marshal(initNotification)
+	if err != nil {
+		return fmt.Errorf("failed to marshal initialized notification: %w", err)
+	}
+
+	slog.Debug("Sending initialized notification", "plug", p.ID)
+
+	_, err = stdin.Write(notifBody)
+	if err != nil {
+		return fmt.Errorf("failed to write initialized notification: %w", err)
+	}
+	_, err = stdin.Write([]byte("\n"))
+	if err != nil {
+		return fmt.Errorf("failed to write newline: %w", err)
+	}
+
+	slog.Debug("MCP initialization handshake completed", "plug", p.ID)
 	return nil
 }
 
@@ -304,7 +415,7 @@ func (p *Plug) readResponse() ([]byte, error) {
 	scanner := bufio.NewScanner(p.stdout)
 	if scanner.Scan() {
 		line := scanner.Bytes()
-		slog.Debug("MCP response", "body", string(line))
+		slog.Debug("MCP response", "id", p.ID, "body", string(line))
 		// Make a copy since scanner.Bytes() buffer will be reused
 		result := make([]byte, len(line))
 		copy(result, line)
@@ -429,6 +540,70 @@ func (p *Plug) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		slog.Error("Timeout reading from MCP server", "plug", p.ID, "id", reqMsg.ID)
 		http.Error(w, "MCP server response timeout", http.StatusGatewayTimeout)
 		return
+	}
+}
+
+// sendJSONRPCRequest sends a JSON-RPC request to the plug and returns the raw response.
+// This is used internally by the Manager for querying plug capabilities.
+// The caller must ensure the plug is in Ready state.
+func (p *Plug) sendJSONRPCRequest(ctx context.Context, req jsonRPCRequest) ([]byte, error) {
+	if !p.IsReady() {
+		return nil, fmt.Errorf("plug not ready: state=%s", p.State())
+	}
+
+	// Serialize the entire request/response cycle
+	p.reqRespMu.Lock()
+	defer p.reqRespMu.Unlock()
+
+	// Verify stdin is still available after acquiring lock
+	p.l.RLock()
+	if p.stdin == nil || p.stdout == nil {
+		p.l.RUnlock()
+		return nil, fmt.Errorf("plug pipes not available")
+	}
+	stdin := p.stdin
+	p.l.RUnlock()
+
+	// Marshal request to JSON
+	reqBody, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	// Write the request to stdin
+	_, err = stdin.Write(reqBody)
+	if err != nil {
+		return nil, fmt.Errorf("failed to write request: %w", err)
+	}
+
+	// Ensure message ends with newline for MCP protocol
+	_, err = stdin.Write([]byte("\n"))
+	if err != nil {
+		return nil, fmt.Errorf("failed to write newline: %w", err)
+	}
+
+	// Read the response with timeout
+	type result struct {
+		data []byte
+		err  error
+	}
+	resultCh := make(chan result, 1)
+
+	go func() {
+		data, err := p.readResponse()
+		resultCh <- result{data: data, err: err}
+	}()
+
+	select {
+	case res := <-resultCh:
+		if res.err != nil {
+			return nil, fmt.Errorf("failed to read response: %w", res.err)
+		}
+		return res.data, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("request timeout: %w", ctx.Err())
+	case <-time.After(5 * time.Second):
+		return nil, fmt.Errorf("response timeout")
 	}
 }
 
