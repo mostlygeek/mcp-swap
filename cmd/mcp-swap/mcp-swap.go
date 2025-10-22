@@ -129,8 +129,10 @@ func main() {
 
 			// Extract userID from UserProfile
 			user := &plug.User{
-				ID:   whois.UserProfile.LoginName,
-				Name: whois.UserProfile.DisplayName,
+				ID:         whois.UserProfile.ID.String(),
+				LoginName:  whois.UserProfile.LoginName,
+				Name:       whois.UserProfile.DisplayName,
+				ProfilePic: whois.UserProfile.ProfilePicURL,
 			}
 
 			// Add user to request context

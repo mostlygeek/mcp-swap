@@ -174,8 +174,24 @@ func (m *Manager) getOrStart(ctx context.Context, plugID string) (*Plug, error) 
 		return nil, fmt.Errorf("plug %q not found in configuration", plugID)
 	}
 
+	user, found := UserFromContext(ctx)
+	if !found {
+		slog.Error("User not found in context to create plug", "user", m.userID, "plug", plugID)
+		return nil, fmt.Errorf("user not found in context to create plug %s", plugID)
+	}
+
+	// create a copy of the config and inject the user info into the environment variables
+	cfgCopy := plugConfig.Clone()
+
+	// go through cfg.Env and delete TAILSCALE_* environment variables
+	cfgCopy.Env = append(cfgCopy.Env,
+		fmt.Sprintf("TAILSCALE_LOGIN_NAME=%s", user.LoginName),
+		fmt.Sprintf("TAILSCALE_USER_NAME=%s", user.Name),
+		fmt.Sprintf("TAILSCALE_USER_PROFILE_PIC=%s", user.ProfilePic),
+	)
+
 	// Create new Plug
-	plug, err := New(plugConfig)
+	plug, err := New(cfgCopy)
 	if err != nil {
 		slog.Error("Failed to create plug", "user", m.userID, "plug", plugID, "error", err)
 		return nil, fmt.Errorf("failed to create plug %q: %w", plugID, err)

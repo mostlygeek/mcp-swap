@@ -19,8 +19,10 @@ var templatesFS embed.FS
 
 // User represents a Tailscale user.
 type User struct {
-	ID   string // Tailscale user ID (unique identifier)
-	Name string // Display name (optional)
+	ID         string // Tailscale user ID (unique identifier)
+	LoginName  string // Tailscale LoginName
+	Name       string // Display name (optional)
+	ProfilePic string // Profile picture URL (optional)
 }
 
 // contextKey for storing User in context.

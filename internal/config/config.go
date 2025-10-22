@@ -20,11 +20,22 @@ type Config struct {
 
 // PlugConfig represents the configuration for a single MCP server plug.
 type PlugConfig struct {
-	ID          string `yaml:"-"`           // populated from map key
-	Cmd         string `yaml:"cmd"`         // required
-	TTL         int    `yaml:"ttl"`         // default: -1 (use global)
-	Name        string `yaml:"name"`        // optional
-	Description string `yaml:"description"` // optional
+	ID          string   `yaml:"-"`           // populated from map key
+	Cmd         string   `yaml:"cmd"`         // required
+	TTL         int      `yaml:"ttl"`         // default: -1 (use global)
+	Name        string   `yaml:"name"`        // optional
+	Description string   `yaml:"description"` // optional
+	Env         []string `yaml:"env"`         // optional environment variables
+}
+
+// Clone creates a deep copy of the PlugConfig.
+func (p *PlugConfig) Clone() *PlugConfig {
+	if p == nil {
+		return nil
+	}
+	clone := *p
+	clone.Env = append([]string(nil), p.Env...)
+	return &clone
 }
 
 // LoadFromPath loads configuration from a YAML file at the given path.

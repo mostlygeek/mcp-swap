@@ -61,6 +61,16 @@ plugs:
     description: provides the current time in various formats
 
   envmcp:
+    # env: environment variables to set
+    # - optional
+    # - a list of key-value pairs like, VAR=value
+    # - tailscale identity variables dynamically set and take precedence
+    # -   TAILSCALE_LOGIN_NAME=alice@example.com
+    # -   TAILSCALE_USER_NAME=Alice Architect
+    # -   TAILSCALE_USER_PROFILE_PIC=http://exampl.com/alice.png
+    env:
+      - "SECRET_API_KEY=secret123"
+
     cmd: ./build/envmcp
     name: environment print
     description: prints the environment variables the mcp server sees

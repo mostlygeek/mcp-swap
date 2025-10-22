@@ -138,13 +138,17 @@ func New(cfg *config.PlugConfig) (*Plug, error) {
 		ttlDuration = time.Duration(cfg.TTL) * time.Second
 	}
 
+	// Copy environment variables from config
+	env := make([]string, len(cfg.Env))
+	copy(env, cfg.Env)
+
 	return &Plug{
 		state:       PlugStateStopped,
 		ID:          cfg.ID,
 		Name:        cfg.Name,
 		Description: cfg.Description,
 		cmdArgs:     cmdArgs,
-		env:         []string{},
+		env:         env,
 		ttlDuration: ttlDuration,
 	}, nil
 }
@@ -189,7 +193,11 @@ func (p *Plug) Connect(ctx context.Context) error {
 	p.stopContext = stopContext
 
 	p.cmd = exec.CommandContext(cmdContext, p.cmdArgs[0], p.cmdArgs[1:]...)
-	p.cmd.Env = append(p.cmd.Env, p.env...)
+	// If env is configured, set it directly (child won't inherit parent env)
+	// Otherwise leave Env as nil so child inherits parent environment
+	if len(p.env) > 0 {
+		p.cmd.Env = p.env
+	}
 	p.cmd.WaitDelay = time.Second * 3
 
 	// Set up pipes for stdin and stdout
