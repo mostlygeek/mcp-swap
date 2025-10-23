@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 
@@ -171,6 +172,11 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 			Status:      status,
 		})
 	}
+
+	// Sort plugs alphabetically by Name
+	sort.Slice(data.Plugs, func(i, j int) bool {
+		return data.Plugs[i].Name < data.Plugs[j].Name
+	})
 
 	// Render template
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
