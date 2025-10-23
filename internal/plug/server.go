@@ -133,6 +133,7 @@ func (s *Server) getOrCreateManager(r *http.Request) *Manager {
 
 // handleList renders an HTML page showing all available plugs for the user.
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
+	user, _ := UserFromContext(r.Context())
 	manager := s.getOrCreateManager(r)
 	plugs := manager.List()
 
@@ -145,8 +146,10 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := struct {
+		User  *User
 		Plugs []plugData
 	}{
+		User:  user,
 		Plugs: make([]plugData, 0, len(plugs)),
 	}
 

@@ -102,10 +102,55 @@
             color: #721c24;
             border: 1px solid #f5c6cb;
         }
+        .user-info {
+            background: #e9ecef;
+            border-radius: 4px;
+            padding: 15px;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+        .user-info img {
+            width: 48px;
+            height: 48px;
+            border-radius: 50%;
+        }
+        .user-details {
+            flex: 1;
+        }
+        .user-name {
+            font-weight: 600;
+            font-size: 1.1em;
+            color: #2c3e50;
+        }
+        .user-login {
+            color: #666;
+            font-size: 0.9em;
+        }
+        .user-id {
+            color: #999;
+            font-size: 0.8em;
+            font-family: monospace;
+        }
     </style>
 </head>
 <body>
     <h1>Available MCP Servers</h1>
+    {{if .User}}
+    <div class="user-info">
+        {{if .User.ProfilePic}}
+        <img src="{{.User.ProfilePic}}" alt="{{.User.Name}}">
+        {{end}}
+        <div class="user-details">
+            {{if .User.Name}}
+            <div class="user-name">{{.User.Name}}</div>
+            {{end}}
+            <div class="user-login">{{.User.LoginName}}</div>
+            <div class="user-id">ID: {{.User.ID}}</div>
+        </div>
+    </div>
+    {{end}}
     <div id="message"></div>
     {{if .Plugs}}
     <ul>
