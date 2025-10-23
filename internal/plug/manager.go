@@ -133,6 +133,21 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "Invalid path", http.StatusNotFound)
 }
 
+// createPlugWithUserEnv creates a new Plug instance with TAILSCALE_* environment variables injected.
+// This should be used whenever creating a new Plug to ensure user info is available.
+func (m *Manager) createPlugWithUserEnv(plugConfig *config.PlugConfig) (*Plug, error) {
+	// Create a copy of the config and inject the user info into the environment variables
+	cfgCopy := plugConfig.Clone()
+
+	cfgCopy.Env = append(cfgCopy.Env,
+		fmt.Sprintf("TAILSCALE_LOGIN_NAME=%s", m.user.LoginName),
+		fmt.Sprintf("TAILSCALE_USER_NAME=%s", m.user.Name),
+		fmt.Sprintf("TAILSCALE_USER_PROFILE_PIC=%s", m.user.ProfilePic),
+	)
+
+	return New(cfgCopy)
+}
+
 // getOrStart gets an existing ready plug or starts a new one.
 // Thread-safe with mutex.
 func (m *Manager) getOrStart(ctx context.Context, plugID string) (*Plug, error) {
@@ -174,18 +189,8 @@ func (m *Manager) getOrStart(ctx context.Context, plugID string) (*Plug, error) 
 		return nil, fmt.Errorf("plug %q not found in configuration", plugID)
 	}
 
-	// create a copy of the config and inject the user info into the environment variables
-	cfgCopy := plugConfig.Clone()
-
-	// go through cfg.Env and delete TAILSCALE_* environment variables
-	cfgCopy.Env = append(cfgCopy.Env,
-		fmt.Sprintf("TAILSCALE_LOGIN_NAME=%s", m.user.LoginName),
-		fmt.Sprintf("TAILSCALE_USER_NAME=%s", m.user.Name),
-		fmt.Sprintf("TAILSCALE_USER_PROFILE_PIC=%s", m.user.ProfilePic),
-	)
-
-	// Create new Plug
-	plug, err := New(cfgCopy)
+	// Create new Plug with user environment variables
+	plug, err := m.createPlugWithUserEnv(plugConfig)
 	if err != nil {
 		slog.Error("Failed to create plug", "user", m.user.ID, "plug", plugID, "error", err)
 		return nil, fmt.Errorf("failed to create plug %q: %w", plugID, err)
@@ -271,12 +276,13 @@ func (m *Manager) List() []*Plug {
 	for plugID, plugConfig := range m.config.Plugs {
 		plug, exists := m.plugs[plugID]
 		if !exists {
-			// Create Plug instance in Stopped state
+			// Create Plug instance in Stopped state with user environment variables
 			var err error
-			plug, err = New(plugConfig)
+			plug, err = m.createPlugWithUserEnv(plugConfig)
 			if err != nil {
 				// Log error but continue - this shouldn't happen
 				// since config was already validated
+				slog.Error("Failed to create plug in List", "user", m.user.ID, "plug", plugID, "error", err)
 				continue
 			}
 			m.plugs[plugID] = plug
