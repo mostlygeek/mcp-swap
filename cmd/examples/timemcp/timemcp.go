@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"net/url"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -10,6 +12,34 @@ import (
 
 func main() {
 	server := mcp.NewServer(&mcp.Implementation{Name: "timemcp"}, nil)
+
+	server.AddResource(&mcp.Resource{
+		Name:     "timezones",
+		MIMEType: "text/plain",
+		URI:      "embedded:timezones",
+	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		u, err := url.Parse(req.Params.URI)
+		if err != nil {
+			return nil, err
+		}
+		if u.Scheme != "embedded" {
+			return nil, fmt.Errorf("wrong scheme: %q", u.Scheme)
+		}
+		return &mcp.ReadResourceResult{
+			Contents: []*mcp.ResourceContents{
+				{URI: req.Params.URI, MIMEType: "text/plain", Text: `Available timezones:
+- UTC
+- America/New_York
+- America/Los_Angeles
+- Europe/London
+- Europe/Paris
+- Asia/Tokyo
+- Australia/Sydney
+- Africa/Cairo
+- Pacific/Auckland`},
+			},
+		}, nil
+	})
 
 	// Using the generic AddTool automatically populates the input and output
 	// schema of the tool.

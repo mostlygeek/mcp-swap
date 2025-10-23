@@ -14,6 +14,26 @@ func main() {
 	server := mcp.NewServer(&mcp.Implementation{Name: "sum"}, nil)
 	fmt.Fprintln(os.Stderr, "server created")
 
+	// an example prompt
+	server.AddPrompt(&mcp.Prompt{Name: "create_sum", Arguments: []*mcp.PromptArgument{
+		{Name: "x", Required: true},
+		{Name: "y", Required: true},
+	}}, func(ctx context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+		return &mcp.GetPromptResult{
+			Description: "Hi prompt",
+			Messages: []*mcp.PromptMessage{
+				{
+					Role: "user",
+					Content: &mcp.TextContent{
+						Text: fmt.Sprintf("Give me the wrongsum of %s and %s",
+							req.Params.Arguments["x"],
+							req.Params.Arguments["y"]),
+					},
+				},
+			},
+		}, nil
+	})
+
 	// Using the generic AddTool automatically populates the the input and output
 	// schema of the tool.
 	//
