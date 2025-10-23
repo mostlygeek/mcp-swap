@@ -125,7 +125,7 @@ func (s *Server) getOrCreateManager(r *http.Request) *Manager {
 
 	manager, exists := s.managers[user.ID]
 	if !exists {
-		manager = NewManager(s.config, user.ID)
+		manager = NewManager(s.config, user)
 		s.managers[user.ID] = manager
 	}
 

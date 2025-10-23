@@ -58,7 +58,7 @@ type Manager struct {
 	config *config.Config
 	plugs  map[string]*Plug // plugId -> Plug instance (never removed, minimal resources)
 	mu     sync.RWMutex
-	userID string // Tailscale user ID
+	user   *User // Tailscale user information
 
 	// Gateway functionality - routing maps
 	// Map prefixed name/uri -> RouteInfo
@@ -80,11 +80,11 @@ type Manager struct {
 }
 
 // NewManager creates a new Manager for the given user.
-func NewManager(cfg *config.Config, userID string) *Manager {
+func NewManager(cfg *config.Config, user *User) *Manager {
 	return &Manager{
 		config:         cfg,
 		plugs:          make(map[string]*Plug),
-		userID:         userID,
+		user:           user,
 		toolRoutes:     make(map[string]RouteInfo),
 		resourceRoutes: make(map[string]RouteInfo),
 		promptRoutes:   make(map[string]RouteInfo),
@@ -114,12 +114,12 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		slog.Debug("Manager received request", "user", m.userID, "plug", plugID, "method", r.Method)
+		slog.Debug("Manager received request", "user", m.user.ID, "plug", plugID, "method", r.Method)
 
 		// Get or start plug
 		plug, err := m.getOrStart(r.Context(), plugID)
 		if err != nil {
-			slog.Error("Failed to get or start plug", "user", m.userID, "plug", plugID, "error", err)
+			slog.Error("Failed to get or start plug", "user", m.user.ID, "plug", plugID, "error", err)
 			http.Error(w, fmt.Sprintf("failed to start plug: %v", err), http.StatusServiceUnavailable)
 			return
 		}
@@ -144,40 +144,34 @@ func (m *Manager) getOrStart(ctx context.Context, plugID string) (*Plug, error) 
 	if exists {
 		// Plug exists, check if it's ready
 		if plug.IsReady() {
-			slog.Debug("Using existing ready plug", "user", m.userID, "plug", plugID)
+			slog.Debug("Using existing ready plug", "user", m.user.ID, "plug", plugID)
 			return plug, nil
 		}
 
 		// If plug is stopped, restart it
 		if plug.State() == PlugStateStopped {
-			slog.Info("Restarting stopped plug", "user", m.userID, "plug", plugID)
+			slog.Info("Restarting stopped plug", "user", m.user.ID, "plug", plugID)
 			if err := plug.Connect(context.Background()); err != nil {
-				slog.Error("Failed to restart plug", "user", m.userID, "plug", plugID, "error", err)
+				slog.Error("Failed to restart plug", "user", m.user.ID, "plug", plugID, "error", err)
 				return nil, fmt.Errorf("failed to restart plug %q: %w", plugID, err)
 			}
-			slog.Info("Plug restarted successfully", "user", m.userID, "plug", plugID)
+			slog.Info("Plug restarted successfully", "user", m.user.ID, "plug", plugID)
 			return plug, nil
 		}
 
 		// Plug exists but not ready (Starting/Stopping)
-		slog.Warn("Plug exists but not ready", "user", m.userID, "plug", plugID, "state", plug.State())
+		slog.Warn("Plug exists but not ready", "user", m.user.ID, "plug", plugID, "state", plug.State())
 		return nil, fmt.Errorf("plug %q is not ready (state: %s)", plugID, plug.State())
 	}
 
 	// Plug doesn't exist, create and start it
-	slog.Info("Starting new plug", "user", m.userID, "plug", plugID)
+	slog.Info("Starting new plug", "user", m.user.ID, "plug", plugID)
 
 	// Look up PlugConfig by plugId
 	plugConfig, ok := m.config.Plugs[plugID]
 	if !ok {
-		slog.Error("Plug not found in configuration", "user", m.userID, "plug", plugID)
+		slog.Error("Plug not found in configuration", "user", m.user.ID, "plug", plugID)
 		return nil, fmt.Errorf("plug %q not found in configuration", plugID)
-	}
-
-	user, found := UserFromContext(ctx)
-	if !found {
-		slog.Error("User not found in context to create plug", "user", m.userID, "plug", plugID)
-		return nil, fmt.Errorf("user not found in context to create plug %s", plugID)
 	}
 
 	// create a copy of the config and inject the user info into the environment variables
@@ -185,15 +179,15 @@ func (m *Manager) getOrStart(ctx context.Context, plugID string) (*Plug, error) 
 
 	// go through cfg.Env and delete TAILSCALE_* environment variables
 	cfgCopy.Env = append(cfgCopy.Env,
-		fmt.Sprintf("TAILSCALE_LOGIN_NAME=%s", user.LoginName),
-		fmt.Sprintf("TAILSCALE_USER_NAME=%s", user.Name),
-		fmt.Sprintf("TAILSCALE_USER_PROFILE_PIC=%s", user.ProfilePic),
+		fmt.Sprintf("TAILSCALE_LOGIN_NAME=%s", m.user.LoginName),
+		fmt.Sprintf("TAILSCALE_USER_NAME=%s", m.user.Name),
+		fmt.Sprintf("TAILSCALE_USER_PROFILE_PIC=%s", m.user.ProfilePic),
 	)
 
 	// Create new Plug
 	plug, err := New(cfgCopy)
 	if err != nil {
-		slog.Error("Failed to create plug", "user", m.userID, "plug", plugID, "error", err)
+		slog.Error("Failed to create plug", "user", m.user.ID, "plug", plugID, "error", err)
 		return nil, fmt.Errorf("failed to create plug %q: %w", plugID, err)
 	}
 
@@ -203,11 +197,11 @@ func (m *Manager) getOrStart(ctx context.Context, plugID string) (*Plug, error) 
 	// Connect the plug with a background context (not tied to the HTTP request)
 	// The plug process should live longer than the individual HTTP request
 	if err := plug.Connect(context.Background()); err != nil {
-		slog.Error("Failed to connect plug", "user", m.userID, "plug", plugID, "error", err)
+		slog.Error("Failed to connect plug", "user", m.user.ID, "plug", plugID, "error", err)
 		return nil, fmt.Errorf("failed to connect plug %q: %w", plugID, err)
 	}
 
-	slog.Info("Plug started successfully", "user", m.userID, "plug", plugID)
+	slog.Info("Plug started successfully", "user", m.user.ID, "plug", plugID)
 	return plug, nil
 }
 
@@ -218,16 +212,16 @@ func (m *Manager) Stop(plugID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	slog.Info("Stopping plug", "user", m.userID, "plug", plugID)
+	slog.Info("Stopping plug", "user", m.user.ID, "plug", plugID)
 
 	plug, exists := m.plugs[plugID]
 	if !exists {
-		slog.Error("Plug not found for stop", "user", m.userID, "plug", plugID)
+		slog.Error("Plug not found for stop", "user", m.user.ID, "plug", plugID)
 		return fmt.Errorf("plug %q not found", plugID)
 	}
 
 	plug.Close()
-	slog.Info("Plug stopped", "user", m.userID, "plug", plugID)
+	slog.Info("Plug stopped", "user", m.user.ID, "plug", plugID)
 
 	// Invalidate gateway cache after successful stop
 	m.invalidateGatewayCache()
@@ -375,7 +369,7 @@ func (m *Manager) initializeGatewayCache(ctx context.Context) error {
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
 
-	slog.Info("Initializing gateway cache", "user", m.userID, "plugCount", len(m.config.Plugs))
+	slog.Info("Initializing gateway cache", "user", m.user.ID, "plugCount", len(m.config.Plugs))
 
 	type plugCapabilities struct {
 		plugID    string
@@ -493,7 +487,7 @@ func (m *Manager) initializeGatewayCache(ctx context.Context) error {
 	m.promptsCache = allPrompts
 
 	slog.Info("Gateway cache initialized successfully",
-		"user", m.userID,
+		"user", m.user.ID,
 		"tools", len(allTools),
 		"resources", len(allResources),
 		"prompts", len(allPrompts))
@@ -911,7 +905,7 @@ func (m *Manager) forwardRequestToPlug(w http.ResponseWriter, r *http.Request, p
 	// Get or start the plug
 	plug, err := m.getOrStart(r.Context(), plugID)
 	if err != nil {
-		slog.Error("Failed to get or start plug for gateway request", "user", m.userID, "plug", plugID, "error", err)
+		slog.Error("Failed to get or start plug for gateway request", "user", m.user.ID, "plug", plugID, "error", err)
 		writeJSONRPCError(w, req.ID, -32603, "Internal error", fmt.Sprintf("Failed to start plug: %v", err))
 		return
 	}

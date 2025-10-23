@@ -12,13 +12,23 @@ import (
 	"github.com/mostlygeek/mcp-swap/internal/config"
 )
 
+// testUser creates a test User for testing
+func testUser() *User {
+	return &User{
+		ID:         "test-user",
+		LoginName:  "test@example.com",
+		Name:       "Test User",
+		ProfilePic: "https://example.com/pic.jpg",
+	}
+}
+
 func TestManager_GatewayInitialize(t *testing.T) {
 	// Create a test manager with no plugs (we're just testing initialize, not the full gateway)
 	cfg := &config.Config{
 		Plugs: map[string]*config.PlugConfig{},
 	}
 
-	manager := NewManager(cfg, "test-user")
+	manager := NewManager(cfg, testUser())
 
 	// Create initialize request
 	initReq := map[string]any{
@@ -125,7 +135,7 @@ func TestManager_GatewayInitializedNotification(t *testing.T) {
 		Plugs: map[string]*config.PlugConfig{},
 	}
 
-	manager := NewManager(cfg, "test-user")
+	manager := NewManager(cfg, testUser())
 
 	// Create initialized notification (no id means notification)
 	initNotification := map[string]any{
@@ -172,7 +182,7 @@ func TestManager_IndividualPlugInitialize(t *testing.T) {
 		},
 	}
 
-	manager := NewManager(cfg, "test-user")
+	manager := NewManager(cfg, testUser())
 
 	// Create initialize request
 	initReq := map[string]any{
@@ -259,7 +269,7 @@ func TestManager_SyncOnceInitialization(t *testing.T) {
 		},
 	}
 
-	manager := NewManager(cfg, "test-user")
+	manager := NewManager(cfg, testUser())
 	defer manager.StopAll()
 
 	// Wrap the manager to track initialization
@@ -348,7 +358,7 @@ func TestManager_NamePrefixing(t *testing.T) {
 		},
 	}
 
-	manager := NewManager(cfg, "test-user")
+	manager := NewManager(cfg, testUser())
 	defer manager.StopAll()
 
 	// Create tools/list request
@@ -470,7 +480,7 @@ func TestManager_ToolsListAggregation(t *testing.T) {
 		},
 	}
 
-	manager := NewManager(cfg, "test-user")
+	manager := NewManager(cfg, testUser())
 	defer manager.StopAll()
 
 	// First request should trigger lazy initialization
@@ -583,7 +593,7 @@ func TestManager_ToolsCallRouting(t *testing.T) {
 		},
 	}
 
-	manager := NewManager(cfg, "test-user")
+	manager := NewManager(cfg, testUser())
 	defer manager.StopAll()
 
 	// Initialize cache first
@@ -651,7 +661,7 @@ func TestManager_JSONRPCErrorHandling(t *testing.T) {
 		Plugs: map[string]*config.PlugConfig{},
 	}
 
-	manager := NewManager(cfg, "test-user")
+	manager := NewManager(cfg, testUser())
 
 	tests := []struct {
 		name           string
@@ -729,7 +739,7 @@ func TestManager_GatewayCacheInvalidation(t *testing.T) {
 		},
 	}
 
-	manager := NewManager(cfg, "test-user")
+	manager := NewManager(cfg, testUser())
 	defer manager.StopAll()
 
 	// Initialize cache via first /mcp request
